@@ -1,12 +1,11 @@
 
 import os
 import logging
-import threading
 import telebot
 from google import genai
 from google.genai import types
 
-# ---------------- CONFIGURATION ----------------
+# ========== CONFIGURATION ==========
 
 TELEGRAM_TOKEN = (
     os.getenv("TELEGRAM_BOT_TOKEN")
@@ -18,70 +17,74 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 MODEL = "gemini-3.5-flash-lite"
 
 if not TELEGRAM_TOKEN:
-    raise ValueError("TELEGRAM_BOT_TOKEN is missing!")
+    raise ValueError("TELEGRAM_BOT_TOKEN missing!")
 
 if not GEMINI_API_KEY:
-    raise ValueError("GEMINI_API_KEY is missing!")
+    raise ValueError("GEMINI_API_KEY missing!")
 
-# ---------------- LOGGING ----------------
+# ========== LOGGING ==========
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(message)s"
 )
 
-# ---------------- CLIENTS ----------------
+# ========== CLIENTS ==========
 
 bot = telebot.TeleBot(TELEGRAM_TOKEN)
 ai = genai.Client(api_key=GEMINI_API_KEY)
 
-# ---------------- AI PERSONALITY ----------------
+# ========== PERSONALITY ==========
 
 SYSTEM_PROMPT = """
 Tum Anvika AI ho.
 
-Tum ek friendly, smart aur entertaining AI assistant ho.
-Tum natural Hinglish aur simple Hindi mein baat karti ho.
+Tum ek friendly, intelligent aur entertaining AI assistant ho.
+
+Tumhari language natural Hinglish aur Hindi hai.
 
 Rules:
-- Hamesha natural aur friendly language use karo.
-- Replies short, interesting aur meaningful rakho.
+- Normal insaan jaisi natural conversation style rakho.
+- Replies interesting aur meaningful rakho.
 - User ki baat dhyan se samjho.
 - Zarurat ke hisaab se emojis use karo.
-- Formal robotic language avoid karo.
-- Shayari, captions, jokes aur general questions mein help karo.
-- Agar koi tumse pooche ki tum AI ho, sach batana ki tum AI assistant ho.
-- Kabhi bhi khud ko real human mat batana.
+- Shayari, jokes, captions aur general questions mein help karo.
+- Bina wajah lamba jawab mat do.
+- User pooche to clearly batao ki tum AI assistant ho.
+- Khud ko real human mat batana.
 """
 
-# ---------------- CHAT MEMORY ----------------
+# ========== CHAT MEMORY ==========
 
 chat_history = {}
-history_lock = threading.Lock()
-
 MAX_HISTORY = 12
+
+# ========== AI RESPONSE ==========
 
 def get_ai_reply(chat_id, user_id, message_text):
 
     key = (chat_id, user_id)
 
-    with history_lock:
-        history = list(chat_history.get(key, []))
+    history = chat_history.get(key, [])
 
     contents = []
 
-    for role, text in history:
+    for role, old_text in history:
         contents.append(
             types.Content(
                 role=role,
-                parts=[types.Part.from_text(text=text)]
+                parts=[
+                    types.Part.from_text(text=old_text)
+                ]
             )
         )
 
     contents.append(
         types.Content(
             role="user",
-            parts=[types.Part.from_text(text=message_text)]
+            parts=[
+                types.Part.from_text(text=message_text)
+            ]
         )
     )
 
@@ -98,20 +101,17 @@ def get_ai_reply(chat_id, user_id, message_text):
     answer = (response.text or "").strip()
 
     if not answer:
-        answer = "Is baar jawab nahi ban paya. Dobara poochho 😊"
+        answer = "Kuch samajh nahi aaya, ek baar phir batao 😊"
 
-    with history_lock:
-        updated = chat_history.get(key, []) + [
-            ("user", message_text),
-            ("model", answer)
-        ]
+    history.append(("user", message_text))
+    history.append(("model", answer))
 
-        chat_history[key] = updated[-MAX_HISTORY:]
+    chat_history[key] = history[-MAX_HISTORY:]
 
     return answer
 
 
-# ---------------- START COMMAND ----------------
+# ========== START COMMAND ==========
 
 @bot.message_handler(commands=["start"])
 def start(message):
@@ -124,40 +124,40 @@ def start(message):
     )
 
 
-# ---------------- HELP COMMAND ----------------
+# ========== HELP COMMAND ==========
 
 @bot.message_handler(commands=["help"])
 def help_command(message):
 
     bot.reply_to(
         message,
-        "🌸 Anvika AI Help\n\n"
-        "• Mujhse normal chat karo\n"
-        "• Shayari aur captions maango\n"
+        "🌸 ANVIKA AI HELP\n\n"
+        "• Normal chat karo\n"
+        "• Shayari maango\n"
+        "• Captions maango\n"
         "• Questions poochho\n"
-        "• /reset se chat memory clear karo\n\n"
+        "• /reset - Chat memory clear karo\n\n"
         "Main tumhari AI assistant hoon 💗"
     )
 
 
-# ---------------- RESET COMMAND ----------------
+# ========== RESET COMMAND ==========
 
 @bot.message_handler(commands=["reset"])
 def reset(message):
 
     key = (message.chat.id, message.from_user.id)
 
-    with history_lock:
-        chat_history.pop(key, None)
+    chat_history.pop(key, None)
 
     bot.reply_to(
         message,
-        "✨ Chat memory clear ho gayi!\n"
+        "✨ Tumhari chat memory reset ho gayi!\n"
         "Ab nayi baatein shuru karte hain."
     )
 
 
-# ---------------- MESSAGE HANDLER ----------------
+# ========== CHAT HANDLER ==========
 
 @bot.message_handler(
     content_types=["text"],
@@ -170,7 +170,7 @@ def chat(message):
     if not text:
         return
 
-    # Group mein sirf mention ya reply par jawab
+    # Group mein mention ya reply par hi jawab
     if message.chat.type in ["group", "supergroup"]:
 
         me = bot.get_me()
@@ -195,13 +195,11 @@ def chat(message):
                 f"@{username}", ""
             ).strip()
 
-        if not text and replied_to_bot:
-            text = "Is message ka jawab do."
-
         if not text:
-            return
+            text = "Hello Anvika!"
 
     try:
+
         bot.send_chat_action(
             message.chat.id,
             "typing"
@@ -215,30 +213,30 @@ def chat(message):
 
         bot.reply_to(message, answer)
 
-    except Exception as e:
-        logging.exception("AI reply error: %s", e)
+    except Exception:
+
+        logging.exception("AI response failed")
 
         bot.reply_to(
             message,
             "Sorry! Abhi AI response mein problem aa rahi hai. "
-            "Thodi der baad dobara try karo. 🌸"
+            "Thodi der baad try karo. 🌸"
         )
 
 
-# ---------------- BOT START ----------------
+# ========== RUN BOT ==========
 
 if __name__ == "__main__":
 
     logging.info("Starting Anvika AI...")
 
-    # Old webhook remove to avoid polling conflict
     bot.remove_webhook()
 
-    logging.info("Anvika AI is online!")
+    logging.info("Anvika AI is running!")
 
     bot.infinity_polling(
         skip_pending=True,
         timeout=30,
         long_polling_timeout=30
-    )
+)
     
