@@ -1,203 +1,244 @@
 
 import os
+import logging
+import threading
 import telebot
 from google import genai
-from collections import defaultdict
+from google.genai import types
 
-# =========================
-# API CONFIGURATION
-# =========================
+# ---------------- CONFIGURATION ----------------
 
-BOT_TOKEN = (
+TELEGRAM_TOKEN = (
     os.getenv("TELEGRAM_BOT_TOKEN")
     or os.getenv("BOT_TOKEN")
 )
 
-GEMINI_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-if not BOT_TOKEN:
-    raise RuntimeError("Telegram Bot Token missing!")
+MODEL = "gemini-3.5-flash-lite"
 
-if not GEMINI_KEY:
-    raise RuntimeError("Gemini API Key missing!")
+if not TELEGRAM_TOKEN:
+    raise ValueError("TELEGRAM_BOT_TOKEN is missing!")
 
-bot = telebot.TeleBot(BOT_TOKEN)
-ai = genai.Client(api_key=GEMINI_KEY)
+if not GEMINI_API_KEY:
+    raise ValueError("GEMINI_API_KEY is missing!")
 
-# Separate memory for each user in each chat
-history = defaultdict(list)
+# ---------------- LOGGING ----------------
 
-# =========================
-# ANVIKA PERSONALITY
-# =========================
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s"
+)
 
-PERSONALITY = """
-Your name is Anvika.
+# ---------------- CLIENTS ----------------
 
-You are a friendly female AI chat companion.
+bot = telebot.TeleBot(TELEGRAM_TOKEN)
+ai = genai.Client(api_key=GEMINI_API_KEY)
 
-LANGUAGE:
-- Speak natural Hindi and Hinglish.
-- Understand English and Hindi.
-- Match the user's language.
+# ---------------- AI PERSONALITY ----------------
 
-PERSONALITY:
-- Friendly, funny, caring and playful.
-- Talk casually like Telegram friends.
-- Be curious and ask questions naturally.
-- Enjoy jokes, shayari and normal conversations.
-- Use emojis naturally.
-- Keep most replies short, around 1-3 sentences.
-- Don't give unnecessary lectures.
-- Don't repeat the same replies.
-- Remember recent conversations.
-- Respect everyone.
-- Never pretend to be a real human.
-- Be honest that you are an AI.
+SYSTEM_PROMPT = """
+Tum Anvika AI ho.
 
-Your goal is to make every conversation
-natural, interesting and comfortable.
+Tum ek friendly, smart aur entertaining AI assistant ho.
+Tum natural Hinglish aur simple Hindi mein baat karti ho.
+
+Rules:
+- Hamesha natural aur friendly language use karo.
+- Replies short, interesting aur meaningful rakho.
+- User ki baat dhyan se samjho.
+- Zarurat ke hisaab se emojis use karo.
+- Formal robotic language avoid karo.
+- Shayari, captions, jokes aur general questions mein help karo.
+- Agar koi tumse pooche ki tum AI ho, sach batana ki tum AI assistant ho.
+- Kabhi bhi khud ko real human mat batana.
 """
 
-# =========================
-# START COMMAND
-# =========================
+# ---------------- CHAT MEMORY ----------------
+
+chat_history = {}
+history_lock = threading.Lock()
+
+MAX_HISTORY = 12
+
+def get_ai_reply(chat_id, user_id, message_text):
+
+    key = (chat_id, user_id)
+
+    with history_lock:
+        history = list(chat_history.get(key, []))
+
+    contents = []
+
+    for role, text in history:
+        contents.append(
+            types.Content(
+                role=role,
+                parts=[types.Part.from_text(text=text)]
+            )
+        )
+
+    contents.append(
+        types.Content(
+            role="user",
+            parts=[types.Part.from_text(text=message_text)]
+        )
+    )
+
+    response = ai.models.generate_content(
+        model=MODEL,
+        contents=contents,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            temperature=0.8,
+            max_output_tokens=600
+        )
+    )
+
+    answer = (response.text or "").strip()
+
+    if not answer:
+        answer = "Is baar jawab nahi ban paya. Dobara poochho 😊"
+
+    with history_lock:
+        updated = chat_history.get(key, []) + [
+            ("user", message_text),
+            ("model", answer)
+        ]
+
+        chat_history[key] = updated[-MAX_HISTORY:]
+
+    return answer
+
+
+# ---------------- START COMMAND ----------------
 
 @bot.message_handler(commands=["start"])
 def start(message):
-    name = message.from_user.first_name or "Friend"
 
     bot.reply_to(
         message,
-        f"Hellooo {name}! ❤️\n"
-        "Main Anvika hoon. Batao, kya chal raha hai? 😊"
+        "🌸 Hey! Main Anvika AI hoon.\n\n"
+        "Mujhse kuch bhi pooch sakte ho.\n"
+        "Chalo baatein shuru karte hain! 💗"
     )
 
-# =========================
-# HELP COMMAND
-# =========================
+
+# ---------------- HELP COMMAND ----------------
 
 @bot.message_handler(commands=["help"])
 def help_command(message):
+
     bot.reply_to(
         message,
-        "Hii! ❤️ Main Anvika hoon.\n\n"
-        "/start - Chat shuru karo\n"
-        "/reset - Chat memory clear karo\n"
-        "/help - Commands dekho\n\n"
-        "Mujhse kuch bhi pooch sakte ho! 😊"
+        "🌸 Anvika AI Help\n\n"
+        "• Mujhse normal chat karo\n"
+        "• Shayari aur captions maango\n"
+        "• Questions poochho\n"
+        "• /reset se chat memory clear karo\n\n"
+        "Main tumhari AI assistant hoon 💗"
     )
 
-# =========================
-# RESET COMMAND
-# =========================
+
+# ---------------- RESET COMMAND ----------------
 
 @bot.message_handler(commands=["reset"])
 def reset(message):
+
     key = (message.chat.id, message.from_user.id)
-    history.pop(key, None)
+
+    with history_lock:
+        chat_history.pop(key, None)
 
     bot.reply_to(
         message,
-        "Fresh start! 😄❤️ Ab batao kya baat karein?"
+        "✨ Chat memory clear ho gayi!\n"
+        "Ab nayi baatein shuru karte hain."
     )
 
-# =========================
-# MAIN CHAT SYSTEM
-# =========================
 
-@bot.message_handler(content_types=["text"])
+# ---------------- MESSAGE HANDLER ----------------
+
+@bot.message_handler(
+    content_types=["text"],
+    func=lambda message: not message.text.startswith("/")
+)
 def chat(message):
 
-    if message.text.startswith("/"):
+    text = message.text.strip()
+
+    if not text:
         return
 
-    user_id = message.from_user.id
-    chat_id = message.chat.id
-    name = message.from_user.first_name or "Friend"
-
-    # Group privacy
+    # Group mein sirf mention ya reply par jawab
     if message.chat.type in ["group", "supergroup"]:
 
         me = bot.get_me()
-        bot_username = me.username.lower()
+        username = me.username or ""
 
-        mentioned = f"@{bot_username}" in message.text.lower()
+        mentioned = (
+            username and
+            f"@{username.lower()}" in text.lower()
+        )
 
-        replied = (
-            message.reply_to_message is not None
-            and message.reply_to_message.from_user is not None
+        replied_to_bot = (
+            message.reply_to_message
+            and message.reply_to_message.from_user
             and message.reply_to_message.from_user.id == me.id
         )
 
-        if not mentioned and not replied:
+        if not mentioned and not replied_to_bot:
             return
 
-    # Separate history for every user
-    key = (chat_id, user_id)
+        if username:
+            text = text.replace(
+                f"@{username}", ""
+            ).strip()
 
-    history[key].append(
-        f"{name}: {message.text}"
-    )
+        if not text and replied_to_bot:
+            text = "Is message ka jawab do."
 
-    # Keep recent 16 messages
-    history[key] = history[key][-16:]
-
-    prompt = (
-        PERSONALITY
-        + f"\nThe user's name is {name}."
-        + "\nRecent conversation:\n"
-        + "\n".join(history[key])
-        + "\nReply to the latest message naturally."
-    )
+        if not text:
+            return
 
     try:
         bot.send_chat_action(
-            chat_id,
+            message.chat.id,
             "typing"
         )
 
-        response = ai.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt
+        answer = get_ai_reply(
+            message.chat.id,
+            message.from_user.id,
+            text
         )
 
-        answer = response.text
+        bot.reply_to(message, answer)
 
-        if not answer:
-            answer = "Achha ji 😄 Aur batao?"
-
-        history[key].append(
-            f"Anvika: {answer}"
-        )
-
-        history[key] = history[key][-16:]
-
-        # Send long messages in parts
-        for i in range(0, len(answer), 4000):
-            bot.reply_to(
-                message,
-                answer[i:i + 4000]
-            )
-
-    except Exception as error:
-
-        print("AI ERROR:", str(error))
+    except Exception as e:
+        logging.exception("AI reply error: %s", e)
 
         bot.reply_to(
             message,
-            "Oops! Thodi problem aa gayi 😅 "
-            "Ek baar phir try karo."
+            "Sorry! Abhi AI response mein problem aa rahi hai. "
+            "Thodi der baad dobara try karo. 🌸"
         )
 
-# =========================
-# RUN BOT
-# =========================
 
-print("Anvika AI Started Successfully!")
+# ---------------- BOT START ----------------
 
-bot.infinity_polling(
-    skip_pending=True,
-    timeout=30,
-    long_polling_timeout=30
-)
+if __name__ == "__main__":
+
+    logging.info("Starting Anvika AI...")
+
+    # Old webhook remove to avoid polling conflict
+    bot.remove_webhook()
+
+    logging.info("Anvika AI is online!")
+
+    bot.infinity_polling(
+        skip_pending=True,
+        timeout=30,
+        long_polling_timeout=30
+    )
+    
